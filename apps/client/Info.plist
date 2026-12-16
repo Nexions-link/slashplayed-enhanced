@@ -6,7 +6,7 @@
 	<key>CFBundleExecutable</key><string>slashplayed</string>
 	<key>CFBundleName</key><string>Slashplayed</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleVersion</key><string>121204</string>
 	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>@PLATFORM@</string></array>
 	<key>DTPlatformName</key><string>@DTPLATFORM@</string>

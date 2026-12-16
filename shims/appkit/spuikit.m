@@ -69,6 +69,9 @@ static void sp_switch_to(BOOL uikit) {
 // ---- UIKit side
 
 static UIWindow *sp_window;
+static atomic_bool sp_game_presented;
+static atomic_bool sp_nexions_count_frames;
+static _Atomic uint64_t sp_nexions_frames;
 static BOOL sp_scene_active;  // the scene has been active at least once (sp_uikit_early waits for it)
 static UIViewController *sp_make_root_view_controller(void);  // spevent.m: its view collects input
 static void sp_loading_attach(void);  // sploading.m

@@ -1,0 +1,55 @@
+name: Build Slashplayed Enhanced Alpha 4 test kit
+on:
+  push:
+    branches: [feature/nexions-alpha4]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nexions-alpha4-test-kit
+  cancel-in-progress: true
+jobs:
+  device-kit:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      XCODE_APP: /Applications/Xcode_27.1.app
+      XCODEGEN_VERSION: 2.46.0
+      XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
+      RUSTUP_VERSION: 1.29.2
+      RUSTUP_SHA256: f7c7e11eb2e07f006e532a8aaac77b32f4527d305ac386c0c633ca6133d35ca9
+      IDEVICE_CACHE_PATHS: |
+        work/idevice/BUILD.txt
+        work/idevice/include
+        work/idevice/ios
+        work/idevice/xros
+        work/idevice/macos
+      SPAPPLE_CACHE_PATHS: |
+        work/spapple/BUILD.txt
+        work/spapple/ios
+        work/spapple/xros
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/nexions/check-alpha4.py
+      - run: |
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+      - uses: ./.github/actions/companion-deps
+      - run: scripts/fetch-font.sh
+      - name: Package and verify unsigned Windows Companion device kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          sh apps/companion/bundle-resources.sh --build "$RUNNER_TEMP/resources"
+          scripts/release/device-kit.sh "$RUNNER_TEMP/resources" dist/slashplayed-device-kit.zip
+          python3 scripts/nexions/check-alpha4.py dist/slashplayed-device-kit.zip
+          (cd dist && shasum -a 256 slashplayed-device-kit.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slashplayed-enhanced-alpha4-device-kit
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error

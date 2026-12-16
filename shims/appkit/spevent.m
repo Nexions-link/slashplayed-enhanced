@@ -308,6 +308,40 @@ static void sp_key(UIKey *key, BOOL down) {
     }
 }
 
+#if !TARGET_OS_VISION
+// Screen-held keys are separate from text typed into the official system keyboard.
+static NSMutableIndexSet *sp_touch_down_keys;
+static void sp_touch_key(unsigned usage, BOOL down) {
+    if (!sp_touch_down_keys) sp_touch_down_keys = [NSMutableIndexSet indexSet];
+    BOOL previous = [sp_touch_down_keys containsIndex:usage];
+    if (previous == down) return;
+    unsigned short mac = usage < 256 ? sp_hid_to_mac[usage] : 0;
+    if (!mac && usage != 0x04) return;
+    if (down) [sp_touch_down_keys addIndex:usage]; else [sp_touch_down_keys removeIndex:usage];
+    NSUInteger flag, dev;
+    if (sp_modifier_bits(mac, &flag, &dev)) {
+        if (flag == SPCapsLock) { if (!down) return; sp_mod_flags ^= SPCapsLock; }
+        else sp_set_modifier(flag, dev, down);
+        SPEvent *ev = sp_event(SPFlagsChanged);
+        ev->keyCode = mac;
+        sp_post(ev);
+        return;
+    }
+    SPEvent *ev = sp_event(down ? SPKeyDown : SPKeyUp);
+    ev->keyCode = mac;
+    unichar fc = sp_function_char(mac);
+    if (fc) {
+        ev->characters = ev->charactersIgnoringModifiers = [NSString stringWithCharacters:&fc length:1];
+        if (fc >= 0xF700) ev->modifierFlags |= SPFunction;
+    } else {
+        NSString *ch = usage == 0x2C ? @" " : @"";
+        ev->characters = ev->charactersIgnoringModifiers = ch;
+    }
+    if (sp_is_keypad(mac) || (mac >= 0x7B && mac <= 0x7E)) ev->modifierFlags |= SPNumericPad;
+    sp_post(ev);
+}
+#endif
+
 // Command+<key> pressed as a hardware keyboard presses it, so the game's own shortcut runs (the touch edit
 // menu's Paste is its Cmd+V). The key and Command come up a moment later, as a real press's do, so the
 // game sees them held whether it reads the events' flags or +[NSEvent modifierFlags] while it handles
@@ -723,7 +757,9 @@ static void sp_pointer_lock_update(void) {
 
 // ---- the UIKit side: the scene's root view collects input
 
-@interface SPInputView : UIView <UIPointerInteractionDelegate, UIEditMenuInteractionDelegate>
+#include "spnexionsmonitor.m"
+
+@interface SPInputView : UIView <UIPointerInteractionDelegate, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate>
 @end
 
 #if !TARGET_OS_VISION
@@ -828,6 +864,12 @@ static double sp_chord_window(void) {
 // doesn't bring it up while the fingers are down, and any move past a tap's slop cancels it.
 #endif
 
+#if !TARGET_OS_VISION
+#include "spthumb.m"
+#include "spjoystick.m"
+#include "spkeys.m"
+#endif
+
 @implementation SPInputView {
     NSMutableArray<UITouch *> *_touches;  // the touches down, acting as the mouse
     NSMutableArray<UITouch *> *_chord;    // fingers landed together, pressing nothing until resolved
@@ -845,6 +887,14 @@ static double sp_chord_window(void) {
     CGPoint _press_start;                 // where (UIKit)
     NSUInteger _press_fingers;            // fingers that landed while it was down, it included
     BOOL _press_moved;                    // it moved past a tap's slop
+#if !TARGET_OS_VISION
+    SPThumbButton *_thumbButton;
+    SPJoystick *_joystick;
+    NSArray<SPKeyboardButton *> *_keyboardButtons;
+    SPNexionsMonitor *_nexionsMonitor;
+    UIPinchGestureRecognizer *_cameraZoom;
+    CGFloat _cameraZoomScale;
+#endif
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -892,6 +942,45 @@ static double sp_chord_window(void) {
     sp_cursor_view.hidden = YES;
     sp_cursor_view.layer.zPosition = 2000;
     [self addSubview:sp_cursor_view];
+#if !TARGET_OS_VISION
+    _thumbButton = [[SPThumbButton alloc] initWithFrame:CGRectZero];
+    [self addSubview:_thumbButton];
+    _joystick = [[SPJoystick alloc] initWithFrame:CGRectZero];
+    [self addSubview:_joystick];
+    [self bringSubviewToFront:_thumbButton];  // R remains usable if its target overlaps the touch shield
+    _keyboardButtons = @[
+        [[SPKeyboardButton alloc] initWithName:@"ctrl" label:@"Ctrl" usage:0xE0 position:CGPointMake(0.32, 1)],
+        [[SPKeyboardButton alloc] initWithName:@"shift" label:@"Shift" usage:0xE1 position:CGPointMake(0.44, 1)],
+        [[SPKeyboardButton alloc] initWithName:@"alt" label:@"Alt" usage:0xE2 position:CGPointMake(0.56, 1)],
+        [[SPKeyboardButton alloc] initWithName:@"space" label:@"Space" usage:0x2C position:CGPointMake(1, 1)],
+    ];
+    // Put modifier targets and R above Space's invisible margin, as with the joystick shield.
+    for (SPKeyboardButton *button in _keyboardButtons.reverseObjectEnumerator) [self addSubview:button];
+    [self bringSubviewToFront:_thumbButton];
+    _nexionsMonitor = [[SPNexionsMonitor alloc] initWithFrame:CGRectZero];
+    [self addSubview:_nexionsMonitor];
+    UILongPressGestureRecognizer *five = [[UILongPressGestureRecognizer alloc] initWithTarget:_nexionsMonitor action:@selector(toggleGesture:)];
+    five.numberOfTouchesRequired = 5;
+    five.minimumPressDuration = .35;
+    five.allowableMovement = 24;
+    five.allowedTouchTypes = @[@(UITouchTypeDirect)];
+    five.delaysTouchesBegan = NO;
+    five.delaysTouchesEnded = NO;
+    five.cancelsTouchesInView = YES;
+    [self addGestureRecognizer:five];
+    _cameraZoom = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(sp_camera_zoom:)];
+    _cameraZoom.delegate = self;
+    _cameraZoom.allowedTouchTypes = @[@(UITouchTypeDirect)];
+    _cameraZoom.cancelsTouchesInView = YES;
+    [self addGestureRecognizer:_cameraZoom];
+    NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
+    [notifications addObserver:self selector:@selector(sp_suspend_touch:) name:UIApplicationWillResignActiveNotification object:nil];
+    [notifications addObserver:self selector:@selector(sp_suspend_touch:) name:UISceneWillDeactivateNotification object:nil];
+    [notifications addObserver:self selector:@selector(sp_resume_touch:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [notifications addObserver:self selector:@selector(sp_resume_touch:) name:UISceneDidActivateNotification object:nil];
+    [notifications addObserver:self selector:@selector(sp_thumb_preferences:) name:NSUserDefaultsDidChangeNotification object:nil];
+    [notifications addObserver:self selector:@selector(sp_game_frame:) name:@"SPGameFirstFrame" object:nil];
+#endif
     if (!getenv("SP_CURSOR_SYSTEM")) [self addInteraction:[[UIPointerInteraction alloc] initWithDelegate:self]];
     [NSNotificationCenter.defaultCenter addObserverForName:UIPointerLockStateDidChangeNotification object:nil queue:nil
                                                 usingBlock:^(NSNotification *n) {
@@ -901,6 +990,66 @@ static double sp_chord_window(void) {
     }];
     return self;
 }
+
+#if !TARGET_OS_VISION
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect safe = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    [_thumbButton layoutInRect:CGRectIntersection(safe, sp_game_rect())];
+    [_joystick layoutInRect:CGRectIntersection(safe, sp_game_rect())];
+    [_nexionsMonitor layoutInRect:CGRectIntersection(safe, sp_game_rect())];
+    for (SPKeyboardButton *button in _keyboardButtons) [button layoutInRect:CGRectIntersection(safe, sp_game_rect())];
+}
+
+// Do not consume a walking finger, HUD drag, or a button press to zoom the camera.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (gesture != _cameraZoom) return YES;
+    return atomic_load(&sp_game_presented) && touch.view == self &&
+           CGRectContainsPoint(sp_game_rect(), [touch locationInView:self]);
+}
+- (void)sp_camera_zoom:(UIPinchGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) { _cameraZoomScale = gesture.scale; return; }
+    if (gesture.state != UIGestureRecognizerStateChanged || gesture.numberOfTouches != 2) return;
+    CGFloat scale = gesture.scale;
+    if (!isfinite(scale) || scale <= 0 || _cameraZoomScale <= 0) return;
+    CGFloat delta = log(scale / _cameraZoomScale);
+    if (fabs(delta) < .085) return;
+    _cameraZoomScale = scale;
+    // Feed the same Mac scroll-wheel event as a real mouse (no resolution/render changes).
+    SPEvent *e = sp_event(SPScrollWheel);
+    e->deltaY = MAX(-4, MIN(4, round(delta / .085)));
+    e->scrollingDeltaY = e->deltaY;
+    sp_post(e);
+}
+
+- (void)sp_thumb_preferences:(NSNotification *)notification {
+    [self setNeedsLayout];
+}
+
+- (void)sp_game_frame:(NSNotification *)notification {
+    [_joystick gameDidStart];
+}
+
+- (void)sp_suspend_touch:(NSNotification *)notification {
+    if ([notification.object isKindOfClass:UIScene.class] && notification.object != self.window.windowScene) return;
+    [_nexionsMonitor hideMonitor];
+    [_thumbButton cancelHold];
+    for (SPKeyboardButton *button in _keyboardButtons) [button cancelInput];
+    [_joystick setSuspended:YES];
+    // Clear the game's latched buttons too: a finger held during app switching may never send an up.
+    if (_touches.count) [self touchesCancelled:[NSSet setWithArray:_touches] withEvent:nil];
+}
+
+- (void)sp_resume_touch:(NSNotification *)notification {
+    if ([notification.object isKindOfClass:UIScene.class] && notification.object != self.window.windowScene) return;
+    [_joystick setSuspended:NO];
+    [self setNeedsLayout];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+#endif
 
 - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction styleForRegion:(UIPointerRegion *)region {
     static int logged;
@@ -1049,6 +1198,7 @@ static double sp_chord_window(void) {
     // strip, which would, never shows on the login and character screens). Next turn, once this view is
     // the root view controller's.
     if (self.window) dispatch_async(dispatch_get_main_queue(), ^{ sp_kb_button_update(); });
+    else [self sp_suspend_touch:nil];
 #endif
 }
 
@@ -1164,6 +1314,9 @@ static double sp_chord_window(void) {
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_VISION
+    for (SPKeyboardButton *b in _keyboardButtons) [b syncWithEvent:event];
+#endif
     for (UITouch *t in touches) {
         // A pinch has no pointer to draw a cursor at.
         if (!_touches.count) {
@@ -1180,6 +1333,10 @@ static double sp_chord_window(void) {
         }
 #if !TARGET_OS_VISION
         sp_keyboard_touched([t locationInView:self]);  // the box typed in may have lost focus, or another have it
+        if ((sp_finger(t) || t.type == UITouchTypePencil) && [_thumbButton heldInEvent:event]) {
+            [_finger_button setObject:@(UIEventButtonMaskSecondary) forKey:t];
+            continue;
+        }
         [self sp_press_began:t];
         // A chord starts with a finger that's the only touch, and takes fingers until it's resolved.
         if (sp_finger(t) && (_chord.count || _touches.count == 1)) {
@@ -1276,6 +1433,9 @@ static double sp_chord_window(void) {
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_VISION
+    for (SPKeyboardButton *b in _keyboardButtons) [b syncWithEvent:event];
+#endif
     if (!_touches.count || ![touches intersectsSet:[NSSet setWithArray:_touches]]) return;
 #if !TARGET_OS_VISION
     [self sp_press_moved:touches];
@@ -1288,6 +1448,9 @@ static double sp_chord_window(void) {
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_VISION
+    for (SPKeyboardButton *b in _keyboardButtons) [b syncWithEvent:event];
+#endif
 #if !TARGET_OS_VISION
     // A finger lifting in the window resolves the chord first, so a quick tap is a click.
     if ([touches intersectsSet:[NSSet setWithArray:_chord]]) [self sp_chord_resolve];
@@ -1328,6 +1491,9 @@ static double sp_chord_window(void) {
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+#if !TARGET_OS_VISION
+    for (SPKeyboardButton *b in _keyboardButtons) [b syncWithEvent:event];
+#endif
     for (UIPress *p in presses)
         if (p.key) sp_key(p.key, YES);
 }

@@ -38,6 +38,26 @@ private func setScale(_ scale: Int) {
 // literal): whether a two- or three-finger press clicks where the rightmost finger is, not the leftmost.
 private let chordRightFingerKey = "sp_chord_right_finger"
 
+// spevent.m's thumb overlay defaults on in this build. Its normalized position is kept on this device.
+private let thumbEnabledKey = "sp_thumb_enabled"
+private let thumbPositionKey = "sp_thumb_position"
+// spthumb.m uses the same point sizes; the slider presents them relative to the larger default.
+private let thumbSizeKey = "sp_thumb_size"
+private let thumbDefaultSize = 76.0
+private let thumbSizeRange = 44.0...152.0
+// spjoystick.m exposes only a virtual controller's left stick, with its own saved geometry.
+private let joystickEnabledKey = "sp_joystick_enabled"
+private let joystickPositionKey = "sp_joystick_position"
+private let joystickSizeKey = "sp_joystick_size"
+private let joystickDefaultSize = 156.0
+private let joystickSizeRange = 100.0...260.0
+// Optional keyboard overlays use the same literals and size limits as spkeys.m.
+private let keyboardButtons = [(name: "ctrl", label: "Ctrl"), (name: "shift", label: "Shift"),
+                               (name: "alt", label: "Alt"), (name: "space", label: "Space")]
+private let keyboardSizeKey = "sp_keyboard_size"
+private let keyboardDefaultSize = 76.0
+private let keyboardSizeRange = 44.0...152.0
+
 private func setChordRightFinger(_ right: Bool) {
     if right { UserDefaults.standard.set(true, forKey: chordRightFingerKey) }
     else { UserDefaults.standard.removeObject(forKey: chordRightFingerKey) }
@@ -65,7 +85,7 @@ struct License: Hashable {
 
 // What the sheet's pages are: the list of licenses, or one license's text.
 // A game's Addons page and its catalog (spaddonsscreen.swift) are pages too, by flavor.
-enum Page: Hashable { case acknowledgements, license(License), addons(String), browse(String) }
+enum Page: Hashable { case joystick, rightClick, keyboard, acknowledgements, license(License), addons(String), browse(String) }
 
 // The confirmations, each with Cancel as its default.
 enum Confirmation: Identifiable {
@@ -97,6 +117,12 @@ struct Snapshot {
     var signedUntil: Date?  // when the app stops opening, unless it's renewed (sp_profile_expiry)
     var scale = 0
     var chordRightFinger = false
+    var thumbEnabled = true
+    var thumbSize = thumbDefaultSize
+    var joystickEnabled = true
+    var joystickSize = joystickDefaultSize
+    var keyboardEnabled: Set<String> = []
+    var keyboardSize = keyboardDefaultSize
     var games: [Game] = []
     var version = "Unknown"
 }
@@ -138,6 +164,15 @@ final class Settings: ObservableObject {
         let scale = UserDefaults.standard.integer(forKey: scaleKey)
         s.scale = scale == 1 || scale == 2 ? scale : 0
         s.chordRightFinger = UserDefaults.standard.bool(forKey: chordRightFingerKey)
+        s.thumbEnabled = UserDefaults.standard.object(forKey: thumbEnabledKey) as? Bool ?? true
+        let thumbSize = (UserDefaults.standard.object(forKey: thumbSizeKey) as? NSNumber)?.doubleValue ?? thumbDefaultSize
+        s.thumbSize = thumbSize.isFinite ? min(thumbSizeRange.upperBound, max(thumbSizeRange.lowerBound, thumbSize)) : thumbDefaultSize
+        s.joystickEnabled = UserDefaults.standard.object(forKey: joystickEnabledKey) as? Bool ?? true
+        let joystickSize = (UserDefaults.standard.object(forKey: joystickSizeKey) as? NSNumber)?.doubleValue ?? joystickDefaultSize
+        s.joystickSize = joystickSize.isFinite ? min(joystickSizeRange.upperBound, max(joystickSizeRange.lowerBound, joystickSize)) : joystickDefaultSize
+        s.keyboardEnabled = Set(keyboardButtons.filter { UserDefaults.standard.bool(forKey: "sp_\($0.name)_enabled") }.map(\.name))
+        let keyboardSize = (UserDefaults.standard.object(forKey: keyboardSizeKey) as? NSNumber)?.doubleValue ?? keyboardDefaultSize
+        s.keyboardSize = keyboardSize.isFinite ? min(keyboardSizeRange.upperBound, max(keyboardSizeRange.lowerBound, keyboardSize)) : keyboardDefaultSize
         s.games = flavors.map { flavor in
             var source: NSString?
             let version = sp_game_build(flavor, &source)?["Version"]
@@ -351,6 +386,7 @@ struct SettingsView: View {
                     battleNet
                     signing
                     display
+                    enhancedDisplay
                     #if !os(visionOS)
                     touch
                     #endif
@@ -365,6 +401,9 @@ struct SettingsView: View {
             .toolbar { DoneButton(settings: settings) }
             .navigationDestination(for: Page.self) { page in
                 switch page {
+                case .joystick: joystick.navigationTitle("Joystick")
+                case .rightClick: rightClickButton.navigationTitle("Right-click Button")
+                case .keyboard: keyboard.navigationTitle("Keyboard Buttons")
                 case .acknowledgements: AcknowledgementsView(settings: settings)
                 case .license(let l): LicenseView(license: l).navigationTitle(l.name).toolbar { DoneButton(settings: settings) }
                 case .addons(let f): AddonsView(addons: settings.addons(f), settings: settings)
@@ -477,7 +516,16 @@ struct SettingsView: View {
     #if !os(visionOS)
     // Finger chords (spevent.m): two fingers right-click, three middle-click, at one finger's spot; two held
     // still open the edit menu (Copy, Paste, and Keyboard) as they lift.
-    private var touch: some View {
+    @ViewBuilder private var touch: some View {
+            Section("Nexions Performance Monitor") {
+                Text("Hold five fingers briefly to show FPS, iOS thermal state, and battery percentage. Drag the monitor to reposition it.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Enhanced On-screen Controls") {
+                NavigationLink("Joystick · size and position", value: Page.joystick)
+                NavigationLink("Right-click R · size and position", value: Page.rightClick)
+                NavigationLink("Keyboard buttons · Ctrl / Shift / Alt / Space", value: Page.keyboard)
+            }
         Section {
             LabeledContent("Click With") {
                 Picker("Click With", selection: Binding(get: { settings.now.chordRightFinger },
@@ -496,6 +544,166 @@ struct SettingsView: View {
         }
     }
     #endif
+
+    private var joystick: some View {
+        Section {
+            Toggle("Show Joystick", isOn: Binding(get: { settings.now.joystickEnabled }, set: {
+                UserDefaults.standard.set($0, forKey: joystickEnabledKey)
+                settings.reload()
+            }))
+            VStack(alignment: .leading) {
+                LabeledContent("Size", value: "\(Int((settings.now.joystickSize / joystickDefaultSize * 100).rounded()))%")
+                Slider(value: Binding(get: { settings.now.joystickSize }, set: {
+                    settings.now.joystickSize = $0
+                    UserDefaults.standard.set($0, forKey: joystickSizeKey)
+                }), in: joystickSizeRange, step: 4)
+                .accessibilityLabel("Joystick Size")
+            }
+            .disabled(!settings.now.joystickEnabled)
+            Button("Reset Position") {
+                UserDefaults.standard.removeObject(forKey: joystickPositionKey)
+            }
+            .disabled(!settings.now.joystickEnabled)
+            Toggle("Autorun above joystick", isOn: Binding(
+                get: { UserDefaults.standard.object(forKey: "sp_joystick_autorun_enabled") as? Bool ?? true },
+                set: { UserDefaults.standard.set($0, forKey: "sp_joystick_autorun_enabled"); settings.reload() }))
+            Slider(value: Binding(
+                get: { (UserDefaults.standard.object(forKey: "sp_joystick_autorun_size") as? NSNumber)?.doubleValue ?? 34 },
+                set: { UserDefaults.standard.set($0, forKey: "sp_joystick_autorun_size") }), in: 26...52, step: 2)
+                .accessibilityLabel("Autorun Button Size")
+            Text("Drag the stick up to ↑ and release, or tap ↑ to toggle the game's Num Lock autorun. To move it, move the joystick.")
+                .font(.footnote).foregroundStyle(.secondary)
+        } footer: {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Drag the stick to move your character. Hold the ↔ handle for two seconds until its border fills, then drag to reposition. Lift to lock it again.")
+                Text("The game needs controller support enabled. If the joystick shows !, turn it off and on. Size and position are saved on this device.")
+            }
+        }
+    }
+
+    @ViewBuilder private var keyboard: some View {
+        Section {
+            ForEach(keyboardButtons, id: \.name) { button in
+                Toggle(button.label, isOn: Binding(get: { settings.now.keyboardEnabled.contains(button.name) }, set: {
+                    UserDefaults.standard.set($0, forKey: "sp_\(button.name)_enabled")
+                    settings.reload()
+                }))
+            }
+        } header: {
+            Text("Show Buttons")
+        }
+        Section {
+            VStack(alignment: .leading) {
+                LabeledContent("Button Size", value: "\(Int((settings.now.keyboardSize / keyboardDefaultSize * 100).rounded()))%")
+                Slider(value: Binding(get: { settings.now.keyboardSize }, set: {
+                    settings.now.keyboardSize = $0
+                    UserDefaults.standard.set($0, forKey: keyboardSizeKey)
+                }), in: keyboardSizeRange, step: 4)
+                .accessibilityLabel("Keyboard Button Size")
+            }
+            .disabled(settings.now.keyboardEnabled.isEmpty)
+            Button("Reset Keyboard Button Positions") {
+                for button in keyboardButtons { UserDefaults.standard.removeObject(forKey: "sp_\(button.name)_position") }
+            }
+        } header: {
+            Text("Layout")
+        } footer: {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Hold Ctrl, Shift, or Alt while using a finger, Apple Pencil, R, or another key. Drag a modifier square to move it.")
+                Text("Press anywhere in Space’s circle to jump. Hold still for two seconds while the ring fills; once it turns gold, Space releases and you can drag to reposition. Lift to lock it again. The invisible outer margin absorbs stray touches. Size and positions are saved on this device.")
+            }
+        }
+    }
+
+    // Finger chords (spevent.m): two fingers right-click, three middle-click, at one finger's spot.
+    private var rightClickButton: some View {
+        Section {
+            Toggle("Show R Button", isOn: Binding(get: { settings.now.thumbEnabled }, set: {
+                UserDefaults.standard.set($0, forKey: thumbEnabledKey)
+                settings.reload()
+            }))
+            VStack(alignment: .leading) {
+                LabeledContent("Size", value: "\(Int((settings.now.thumbSize / thumbDefaultSize * 100).rounded()))%")
+                Slider(value: Binding(get: { settings.now.thumbSize }, set: {
+                    settings.now.thumbSize = $0
+                    UserDefaults.standard.set($0, forKey: thumbSizeKey)
+                }), in: thumbSizeRange, step: 4)
+                .accessibilityLabel("Thumb Button Size")
+            }
+            .disabled(!settings.now.thumbEnabled)
+            Button("Reset Position") {
+                UserDefaults.standard.removeObject(forKey: thumbPositionKey)
+            }
+            .disabled(!settings.now.thumbEnabled)
+            .id("touch")
+        } footer: {
+            Text("Hold R while tapping or dragging with a finger or Apple Pencil to right-click. The right button stays held until that touch lifts, even if you release R first. Drag R to move it. Size and position are saved on this device.")
+        }
+    }
+    private struct DisplayChoice: Identifiable {
+        let id: Int
+        let pixels: CGSize
+        let description: String
+        var dimensions: String { "\(Int(pixels.width)) × \(Int(pixels.height))" }
+    }
+
+    private var displayChoices: [DisplayChoice] {
+        #if os(visionOS)
+        let points = CGSize(width: 2560, height: 1440)
+        let fullScale = 2.0
+        #else
+        guard let screen = settings.host?.view.window?.windowScene?.screen
+                        ?? UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.screen }).first else { return [] }
+        let size = screen.bounds.size
+        let points = CGSize(width: max(size.width, size.height), height: min(size.width, size.height))
+        let fullScale = screen.scale
+        #endif
+        let defaultScale = settings.now.scale == 1 || settings.now.scale == 2 ? CGFloat(settings.now.scale)
+                         : UIDevice.current.userInterfaceIdiom == .phone ? 2.0 : 1.0
+        let candidates: [(Int, CGFloat, String)] = [
+            (0, defaultScale, defaultScale == 1 ? "Lower power · Initial default" : "Initial default"),
+            (2, 1, "Lower power"),
+            (1920, 1920 / points.width, "Balanced detail"),
+            (2560, 2560 / points.width, "Higher detail"),
+            (1, fullScale, "Full screen detail · More GPU work"),
+        ]
+        var choices: [DisplayChoice] = []
+        for (id, scale, description) in candidates {
+            let width = points.width * scale, height = points.height * scale
+            let pixels = id == 0 ? CGSize(width: width.rounded(), height: height.rounded())
+                       : CGSize(width: (width / 2).rounded() * 2, height: (height / 2).rounded() * 2)
+            if !choices.contains(where: { $0.pixels == pixels }) {
+                choices.append(DisplayChoice(id: id, pixels: pixels, description: description))
+            }
+        }
+        return choices.sorted { $0.pixels.width < $1.pixels.width }
+    }
+
+    private var enhancedDisplay: some View {
+        Section {
+            ForEach(displayChoices) { choice in
+                VStack(alignment: .leading, spacing: 4) {
+                    #if os(visionOS)
+                    Text(choice.dimensions + " pixels")
+                    #else
+                    Text(UIDevice.current.userInterfaceIdiom == .phone ? choice.description : choice.dimensions + " pixels")
+                    #endif
+                    Text(choice.description).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .id("display")
+        } header: {
+            Text("Resolutions in WoW")
+        } footer: {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("All resolutions are available in WoW’s Graphics menu. Choose there; your last selection is remembered for the next launch. The initial default stays at the device’s recommended resolution.")
+                Text("Lower resolutions reduce GPU work and are better suited to battery life; higher resolutions add detail and usually use more power.")
+                Text(UIDevice.current.userInterfaceIdiom == .phone
+                     ? "WoW shows the exact dimensions for your game window."
+                     : "Dimensions shown are for landscape and swap in portrait.")
+            }
+        }
+    }
 
     private func game(_ g: Snapshot.Game) -> some View {
         Section {
