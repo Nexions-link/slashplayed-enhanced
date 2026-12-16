@@ -48,7 +48,8 @@ jobs:
           scripts/release/device-kit.sh "$RUNNER_TEMP/resources" dist/slashplayed-device-kit.zip
           python3 scripts/nexions/check-alpha4.py dist/slashplayed-device-kit.zip
           (cd dist && shasum -a 256 slashplayed-device-kit.zip > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - name: Upload the checked device kit and SHA-256 checksum
+        uses: actions/upload-artifact@v4
         with:
           name: slashplayed-enhanced-alpha4-device-kit
           path: dist/
