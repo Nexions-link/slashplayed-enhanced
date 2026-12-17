@@ -1,19 +1,9 @@
-# Enhanced native controls on the modern official Windows-ready game loader.
-# Unsigned candidate: NO guarantee SideStore can replace Windows Companion's signed app.
-# NOTE: IPA structural success does not imply on-device JIT or extended-memory entitlement works.
-name: Build Nexions Enhanced 1.7.0 (alpha 3, controls polish)
+name: Build Slashplayed Enhanced camera baseline
 # SwiftUI ViewBuilder hotfix: control settings now render multiple grouped sections.
 
 on:
-  workflow_dispatch:
-    inputs:
-      bundle_id:
-        description: 'Exact installed iPhone Bundle ID (TEAMID.slashplayed). Generic default is NOT safe as an in-place update.'
-        required: false
-        type: string
-        default: 'slashplayed'
   push:
-    branches: ['feature/nexions-170-controls-polish']
+    branches: ['feature/nexions-camera-alpha3-base']
     paths:
       - .github/workflows/build-enhanced-upgrade.yml
 
@@ -21,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nexions-170-controls-polish
+  group: nexions-camera-alpha3-base
   cancel-in-progress: false
 
 jobs:
@@ -44,7 +34,6 @@ jobs:
         work/spapple/BUILD.txt
         work/spapple/ios
         work/spapple/xros
-      BUNDLE_ID: ${{ inputs.bundle_id || 'slashplayed' }}
 
     steps:
       - name: Checkout full Enhanced source and port tooling
@@ -128,7 +117,7 @@ jobs:
                        "    nexions_network_diagnostics();\n    delete_listed();\n    write_free_space();")
           assert 'MARKETING_VERSION: "1.7.0"' in Path('apps/companion/project.yml').read_text()
           replace_once("apps/client/Info.plist", '<key>CFBundleVersion</key><string>1</string>',
-                       '<key>CFBundleVersion</key><string>1703</string>')
+                       '<key>CFBundleVersion</key><string>121205</string>')
           # Extend launcher CDN diagnostics: only status/byte counts and timings, not URLs.
           # This covers the launcher downloads; the guest game's TACT transfers are separate.
           replace_once("apps/client/spcdn.m", "    config.waitsForConnectivity = NO;\n    NSURLSession *session",
@@ -195,10 +184,6 @@ jobs:
               "    [_joystick layoutInRect:CGRectIntersection(safe, sp_game_rect())];\n"
               "    [_nexionsMonitor layoutInRect:CGRectIntersection(safe, sp_game_rect())];\n")
           replace_once("shims/appkit/spevent.m",
-              "    [_joystick gameDidStart];\n",
-              "    [_joystick gameDidStart];\n"
-              "    if ([NSUserDefaults.standardUserDefaults boolForKey:SPNexionsMonitorOnStartKey]) [_nexionsMonitor showMonitor];\n")
-          replace_once("shims/appkit/spevent.m",
               "    [_thumbButton cancelHold];\n    for (SPKeyboardButton *button in _keyboardButtons) [button cancelInput];",
               "    [_nexionsMonitor hideMonitor];\n"
               "    [_thumbButton cancelHold];\n    for (SPKeyboardButton *button in _keyboardButtons) [button cancelInput];")
@@ -229,18 +214,19 @@ jobs:
           key = '            Section("Enhanced On-screen Controls") {'
           assert s.count(key) == 1
           s = s.replace(key, '''            Section("Nexions Performance Monitor") {
-                          Toggle("Show at game start", isOn: Binding(
-                              get: { UserDefaults.standard.bool(forKey: "sp_nexions_monitor_on_start") },
-                              set: { UserDefaults.standard.set($0, forKey: "sp_nexions_monitor_on_start"); settings.reload() }))
-                          Text("Hold five fingers briefly to show or hide the compact FPS and heat monitor. Drag it to move it. Heat is the iOS thermal state, not degrees.")
+                          Text("Hold five fingers briefly to show or hide FPS, the battery percentage, and the iOS thermal state. Drag it to move it. Heat is the iOS thermal state, not degrees.")
                               .font(.footnote).foregroundStyle(.secondary)
                       }
           ''' + key)
+          start = s.index("private var joystick: some View")
+          end = s.index("        } footer:", start)
+          autorun_controls = "            Toggle(\"Autorun above joystick\", isOn: Binding(\n                get: { UserDefaults.standard.object(forKey: \"sp_joystick_autorun_enabled\") as? Bool ?? true },\n                set: { UserDefaults.standard.set($0, forKey: \"sp_joystick_autorun_enabled\"); settings.reload() }))\n            Slider(value: Binding(\n                get: { (UserDefaults.standard.object(forKey: \"sp_joystick_autorun_size\") as? NSNumber)?.doubleValue ?? 34 },\n                set: { UserDefaults.standard.set($0, forKey: \"sp_joystick_autorun_size\") }), in: 26...52, step: 2)\n                .accessibilityLabel(\"Autorun Button Size\")\n            Text(\"Drag the stick up to ↑ and release, or tap ↑ to toggle the game's Num Lock autorun. To move it, move the joystick.\")\n                .font(.footnote).foregroundStyle(.secondary)\n"
+          s = s[:end] + autorun_controls + s[end:]
           p.write_text(s)
           PY
           # Reject regressions in hit testing and the compact HUD.
           if grep -E 'sp_joystick_touch_margin|SPJoystickShield|SPKeyboardShield' shims/appkit/spjoystick.m shims/appkit/spkeys.m; then exit 1; fi
-          if grep -E 'batteryMonitoring|sp_nexions_scan_store|sp_nexions_memory|Disk growth' shims/appkit/spnexionsmonitor.m; then exit 1; fi
+          if grep -E 'sp_nexions_scan_store|sp_nexions_memory|Disk growth' shims/appkit/spnexionsmonitor.m; then exit 1; fi
           grep -q 'CGFloat h = 23;' shims/appkit/spnexionsmonitor.m
           grep -q 'bezierPathWithRoundedRect:self.bounds' shims/appkit/spthumb.m
           grep -Fq 'case .joystick: joystick.navigationTitle("Joystick")' apps/client/spsettings.swift
@@ -278,76 +264,50 @@ jobs:
           set -euo pipefail
           sh apps/companion/bundle-resources.sh --build "$RUNNER_TEMP/resources"
           scripts/release/device-kit.sh "$RUNNER_TEMP/resources" "$RUNNER_TEMP/slashplayed-device-kit.zip"
-      - name: Package Enhanced upgrade candidate IPA and Windows-compatible kit
+      - name: Verify the Alpha 3 camera baseline and package
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p staging dist Payload
-          unzip -q "$RUNNER_TEMP/slashplayed-device-kit.zip" -d staging
-          python3 - <<'PY'
-          import os, plistlib
-          from pathlib import Path
-          bid = os.environ["BUNDLE_ID"]
-          import re
-          assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", bid) and "." in bid or bid == "slashplayed", "invalid Bundle ID"
-          app = Path("staging/ios/Slashplayed.app")
-          helper = app / "PlugIns/SPJitHelper.appex"
-          for p, ident in ((app/"Info.plist", bid), (helper/"Info.plist", bid+".helper")):
-              with p.open("rb") as f: data = plistlib.load(f)
-              assert data["CFBundleIdentifier"] == "@BUNDLE_ID@", (p, data["CFBundleIdentifier"])
-              data["CFBundleIdentifier"] = ident
-              if p.name == "Info.plist" and p.parent == app:
-                  data["CFBundleShortVersionString"] = "1.7.0"
-                  data["CFBundleVersion"] = "1703"
-              with p.open("wb") as f: plistlib.dump(data, f)
-          for p in (app/"slashplayed", helper/"SPJitHelper", app/"addons/SPTouchBars/SPTouchBars.lua"):
-              assert p.is_file(), f"missing runtime/control component: {p}"
-          with open("dist/app-entitlements.plist", "wb") as f:
-              plistlib.dump({"get-task-allow": True,
-                             "com.apple.developer.kernel.increased-memory-limit": True,
-                             "com.apple.developer.kernel.extended-virtual-addressing": True}, f)
-          with open("dist/helper-entitlements.plist", "wb") as f:
-              plistlib.dump({"get-task-allow": True}, f)
-          print("Bundle identifier:", bid, "; touch addon present")
-          PY
-          APP=staging/ios/Slashplayed.app
-          for lib in "$APP"/Frameworks/*.dylib; do
-            codesign --force --sign - "$lib"
-          done
-          codesign --force --sign - --entitlements dist/helper-entitlements.plist "$APP/PlugIns/SPJitHelper.appex"
-          codesign --force --sign - --entitlements dist/app-entitlements.plist "$APP"
-          codesign --verify --deep --strict "$APP"
-          cp -R "$APP" Payload/
-          zip -q -X -r dist/Slashplayed-Full-Enhanced-UPGRADE-CANDIDATE.ipa Payload
+          mkdir -p dist
           cp "$RUNNER_TEMP/slashplayed-device-kit.zip" dist/
-          shasum -a 256 dist/Slashplayed-Full-Enhanced-UPGRADE-CANDIDATE.ipa dist/slashplayed-device-kit.zip > dist/SHA256SUMS
           python3 - <<'PY'
-          import os, plistlib, zipfile
-          with zipfile.ZipFile("dist/Slashplayed-Full-Enhanced-UPGRADE-CANDIDATE.ipa") as z:
-              app = "Payload/Slashplayed.app/"
-              assert plistlib.loads(z.read(app+"Info.plist"))["CFBundleIdentifier"] == os.environ["BUNDLE_ID"]
-              assert plistlib.loads(z.read(app+"PlugIns/SPJitHelper.appex/Info.plist"))["CFBundleIdentifier"] == os.environ["BUNDLE_ID"]+".helper"
-              assert app+"addons/SPTouchBars/SPTouchBars.lua" in z.namelist()
+          import json, plistlib, subprocess, zipfile
+          from pathlib import Path
+          original = subprocess.check_output(["git", "show", "34bfb8613b0e0fd0add97ea06b874a558d24907d:shims/appkit/spevent-touch.m"], text=True)
+          patched = Path("shims/appkit/spevent.m").read_text()
+          sections = [
+              ("static void sp_mouse_moved_to", "// Ignores a down"),
+              ("- (void)touchesBegan:", "- (void)touchesCancelled:"),
+          ]
+          for begin, end in sections:
+              def extract(s):
+                  start = s.index(begin, s.index("@implementation SPInputView")) if begin.startswith("- ") else s.index(begin)
+                  return s[start:s.index(end, start)]
+              assert extract(original) == extract(patched), begin
+          assert "UIPinchGestureRecognizer" not in patched
+          assert "sp_pointer_offset" not in patched
+          assert "sp_touch_key(0x53, YES);" in Path("shims/appkit/spjoystick.m").read_text()
+          assert "UIDevice.currentDevice.batteryLevel" in Path("shims/appkit/spnexionsmonitor.m").read_text()
           with zipfile.ZipFile("dist/slashplayed-device-kit.zip") as z:
-              import json
+              assert z.testzip() is None
               assert json.loads(z.read("kit.json"))["version"] == "1.7.0"
-              app = "ios/Slashplayed.app/"
-              main = plistlib.loads(z.read(app+"Info.plist"))
-              helper = plistlib.loads(z.read(app+"PlugIns/SPJitHelper.appex/Info.plist"))
-              assert main["CFBundleShortVersionString"] == "1.7.0"
-              assert main["CFBundleVersion"] == "1703"
-              assert main["CFBundleIdentifier"] == "@BUNDLE_ID@"
-              assert helper["CFBundleIdentifier"] == "@BUNDLE_ID@"
-              assert app+"addons/SPTouchBars/SPTouchBars.lua" in z.namelist()
-          print("IPA and Windows kit structurally valid; on-device JIT, LTE, and renewal NOT verified")
+              for platform in ("ios", "xros"):
+                  app = platform + "/Slashplayed.app/"
+                  main = plistlib.loads(z.read(app+"Info.plist"))
+                  helper = plistlib.loads(z.read(app+"PlugIns/SPJitHelper.appex/Info.plist"))
+                  assert main["CFBundleShortVersionString"] == "1.7.0"
+                  assert main["CFBundleVersion"] == "121205"
+                  assert main["CFBundleIdentifier"] == helper["CFBundleIdentifier"] == "@BUNDLE_ID@"
+                  for extension in ("lua", "toc", "tga"):
+                      assert app+"addons/SPTouchBars/SPTouchBars."+extension in z.namelist()
+              assert all(not n.endswith(("embedded.mobileprovision", ".p12", ".p8", ".ipa")) for n in z.namelist())
+          print("Camera handlers match Alpha 3; unsigned kit passed validation")
           PY
-      - name: Upload build artifacts
+          (cd dist && shasum -a 256 slashplayed-device-kit.zip > SHA256SUMS)
+      - name: Upload the verified camera test kit
         uses: actions/upload-artifact@v4
         with:
-          name: slashplayed-nexions-170-alpha3-controls
-          path: |
-            dist/Slashplayed-Full-Enhanced-UPGRADE-CANDIDATE.ipa
-            dist/slashplayed-device-kit.zip
-            dist/SHA256SUMS
-          retention-days: 7
+          name: slashplayed-enhanced-camera-test-device-kit
+          path: dist/
+          retention-days: 14
           if-no-files-found: error
