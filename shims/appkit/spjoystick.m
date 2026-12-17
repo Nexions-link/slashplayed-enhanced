@@ -3,6 +3,8 @@
 static NSString *const sp_joystick_enabled_key = @"sp_joystick_enabled";
 static NSString *const sp_joystick_position_key = @"sp_joystick_position";
 static NSString *const sp_joystick_size_key = @"sp_joystick_size";
+static NSString *const sp_joystick_autorun_key = @"sp_joystick_autorun_enabled";
+static NSString *const sp_joystick_autorun_size_key = @"sp_joystick_autorun_size";
 static const CGFloat sp_joystick_default_size = 156, sp_joystick_min_size = 100, sp_joystick_max_size = 260;
 static const NSTimeInterval sp_joystick_move_hold = 2;
 
@@ -148,6 +150,8 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
 @implementation SPJoystick {
     UIView *_knob;
     UILabel *_status;
+    UIButton *_autoRunButton;
+    BOOL _autoRunArmed;
     SPJoystickHandle *_handle;
     UITouch *_stickTouch;
     GCVirtualController *_virtualController;
@@ -182,7 +186,44 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
     _handle = [[SPJoystickHandle alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
     _handle.joystick = self;
     [self addSubview:_handle];
+    _autoRunButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_autoRunButton setTitle:@"↑" forState:UIControlStateNormal];
+    _autoRunButton.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    _autoRunButton.tintColor = UIColor.whiteColor;
+    _autoRunButton.accessibilityLabel = @"Toggle World of Warcraft autorun";
+    [_autoRunButton addTarget:self action:@selector(toggleAutoRun) forControlEvents:UIControlEventTouchUpInside];
+    _autoRunButton.hidden = YES;
+    [self addSubview:_autoRunButton];
+    [self drawAutoRun];
     return self;
+}
+
+- (void)drawAutoRun {
+    _autoRunButton.backgroundColor = _autoRunArmed
+        ? [UIColor colorWithRed:.16 green:.57 blue:.32 alpha:.93]
+        : [UIColor colorWithWhite:.09 alpha:.66];
+}
+
+- (void)toggleAutoRun {
+    if (!_gameReady || _suspended || _moving || _autoRunButton.hidden ||
+        self.window.windowScene.activationState != UISceneActivationStateForegroundActive) return;
+    // The guest owns the running state. Send the actual WoW binding (Mac keypad Clear / Num Lock);
+    // never claim that a key event made the character run, since bindings or focus may differ.
+    sp_touch_key(0x53, YES);
+    sp_touch_key(0x53, NO);
+}
+
+- (void)layoutAutoRunInRect:(CGRect)rect {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL enabled = ![defaults objectForKey:sp_joystick_autorun_key] || [defaults boolForKey:sp_joystick_autorun_key];
+    id value = [defaults objectForKey:sp_joystick_autorun_size_key];
+    CGFloat size = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 34;
+    size = isfinite(size) ? MAX(26, MIN(size, 52)) : 34;
+    CGRect box = CGRectMake((CGRectGetWidth(self.bounds)-size)/2, -size-5, size, size);
+    _autoRunButton.frame = box;
+    _autoRunButton.layer.cornerRadius = size/2;
+    _autoRunButton.hidden = !_gameReady || !enabled ||
+        !CGRectContainsRect(rect, [self convertRect:box toView:self.superview]);
 }
 
 - (CGPoint)value { return _value; }
@@ -204,6 +245,8 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
 
 - (void)cancelInput {
     _stickTouch = nil;
+    _autoRunArmed = NO;
+    [self drawAutoRun];
     [self sendValue:CGPointZero];
     [self endMove];
     [_handle cancelTouch];
@@ -265,6 +308,7 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
 - (void)gameDidStart {
     if (_gameReady) return;
     _gameReady = YES;
+    [self.superview setNeedsLayout];
     sp_stub_log("input: virtual left joystick game ready");
     [self updateConnection];
 }
@@ -304,6 +348,7 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
         self.center = CGPointMake(centers.origin.x + centers.size.width * _position.x,
                                  centers.origin.y + centers.size.height * _position.y);
         _handle.frame = CGRectMake(size - 44, 0, 44, 44);
+        [self layoutAutoRunInRect:rect];
         [self drawValue];
     }
     [self updateConnection];
@@ -316,11 +361,23 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!_autoRunButton.hidden) {
+        CGPoint p = [_autoRunButton convertPoint:point fromView:self];
+        CGFloat radius = CGRectGetWidth(_autoRunButton.bounds)/2;
+        if (hypot(p.x-radius, p.y-radius) <= radius) return YES;
+        // Outside the visible circle is not a tap target.
+        if (CGRectContainsPoint(_autoRunButton.frame, point)) return NO;
+    }
     return [self containsStickPoint:point];
 }
 
 - (void)updateTouch:(UITouch *)touch {
     CGPoint p = [touch locationInView:self];
+    CGRect target = _autoRunButton.frame;
+    CGFloat radius = CGRectGetWidth(target)/2;
+    _autoRunArmed = !_autoRunButton.hidden &&
+        hypot(p.x-CGRectGetMidX(target), p.y-CGRectGetMidY(target)) <= radius;
+    [self drawAutoRun];
     CGFloat travel = self.bounds.size.width * 0.30;
     CGFloat x = (p.x - self.bounds.size.width / 2) / travel;
     CGFloat y = (self.bounds.size.height / 2 - p.y) / travel;
@@ -362,7 +419,12 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
     if (_stickTouch && [touches containsObject:_stickTouch]) [self updateTouch:_stickTouch];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_stickTouch && [touches containsObject:_stickTouch]) [self cancelInput];
+    if (_stickTouch && [touches containsObject:_stickTouch]) {
+        [self updateTouch:_stickTouch];
+        BOOL toggle = _autoRunArmed;
+        [self cancelInput];
+        if (toggle) [self toggleAutoRun];
+    }
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (_stickTouch && [touches containsObject:_stickTouch]) [self cancelInput];
@@ -388,5 +450,6 @@ static const NSTimeInterval sp_joystick_move_hold = 2;
     if (!_moving) return;
     _moving = NO;
     [NSUserDefaults.standardUserDefaults setObject:@[@(_position.x), @(_position.y)] forKey:sp_joystick_position_key];
+    [self.superview setNeedsLayout];
 }
 @end
