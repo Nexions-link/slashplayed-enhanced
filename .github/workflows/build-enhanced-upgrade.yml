@@ -1,9 +1,9 @@
-name: Build Slashplayed Enhanced camera baseline
+name: Build Slashplayed Enhanced Alpha 5
 # SwiftUI ViewBuilder hotfix: control settings now render multiple grouped sections.
 
 on:
   push:
-    branches: ['feature/nexions-camera-alpha3-base']
+    branches: ['feature/nexions-alpha5-v1110']
     paths:
       - .github/workflows/build-enhanced-upgrade.yml
 
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nexions-camera-alpha3-base
+  group: nexions-alpha5-v1110
   cancel-in-progress: false
 
 jobs:
@@ -41,16 +41,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Pin official v1.7.0 release and overlay Enhanced controls
+      - name: Pin official v1.11.0 release and overlay Enhanced controls
         shell: bash
         run: |
           set -euo pipefail
           ENHANCED_SHA="$GITHUB_SHA"
           git remote add official https://github.com/paulstraw/slashplayed.git
-          git fetch --no-tags official 0e68bb83766c0a47aae4980fdab78e09ddcc91f1
+          git fetch --no-tags official d87f60db881d11361cfeb8ed93aa87e8f3d4d190
           git show "$ENHANCED_SHA:apps/client/spsettings.swift" > "$RUNNER_TEMP/spsettings-enhanced.swift"
-          git reset --hard 0e68bb83766c0a47aae4980fdab78e09ddcc91f1
-          test "$(git rev-parse HEAD)" = 0e68bb83766c0a47aae4980fdab78e09ddcc91f1
+          git reset --hard d87f60db881d11361cfeb8ed93aa87e8f3d4d190
+          test "$(git rev-parse HEAD)" = d87f60db881d11361cfeb8ed93aa87e8f3d4d190
           # Restore only the native touch input modules and WoW touch action bars.
           git checkout "$ENHANCED_SHA" -- \
             tools/port-enhanced-settings.py \
@@ -109,15 +109,15 @@ jobs:
                                NSProcessInfo.processInfo.systemUptime]);
                       }];
                   }
-                  say(@"nexions: 1.7.0 alpha 3 diagnostics enabled; path status is not proof of CDN reachability");
+                  say(@"nexions: 1.11.0 alpha 5 diagnostics enabled; path status is not proof of CDN reachability");
               });
           }
           """)
           replace_once("apps/client/launcher.m", "    delete_listed();\n    write_free_space();",
                        "    nexions_network_diagnostics();\n    delete_listed();\n    write_free_space();")
-          assert 'MARKETING_VERSION: "1.7.0"' in Path('apps/companion/project.yml').read_text()
+          assert 'MARKETING_VERSION: "1.11.0"' in Path('apps/companion/project.yml').read_text()
           replace_once("apps/client/Info.plist", '<key>CFBundleVersion</key><string>1</string>',
-                       '<key>CFBundleVersion</key><string>121205</string>')
+                       '<key>CFBundleVersion</key><string>121206</string>')
           # Extend launcher CDN diagnostics: only status/byte counts and timings, not URLs.
           # This covers the launcher downloads; the guest game's TACT transfers are separate.
           replace_once("apps/client/spcdn.m", "    config.waitsForConnectivity = NO;\n    NSURLSession *session",
@@ -187,6 +187,23 @@ jobs:
               "    [_thumbButton cancelHold];\n    for (SPKeyboardButton *button in _keyboardButtons) [button cancelInput];",
               "    [_nexionsMonitor hideMonitor];\n"
               "    [_thumbButton cancelHold];\n    for (SPKeyboardButton *button in _keyboardButtons) [button cancelInput];")
+
+          # Keep the Alpha 3 camera path; only layer the optional pinch recognizer on top.
+          replace_once("shims/appkit/spevent.m",
+              "@interface SPInputView : UIView <UIPointerInteractionDelegate, UIEditMenuInteractionDelegate>",
+              "@interface SPInputView : UIView <UIPointerInteractionDelegate, UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate>")
+          replace_once("shims/appkit/spevent.m",
+              "    SPNexionsMonitor *_nexionsMonitor;\n",
+              "    SPNexionsMonitor *_nexionsMonitor;\n    UIPinchGestureRecognizer *_cameraZoom;\n    CGFloat _cameraZoomScale;\n")
+          replace_once("shims/appkit/spevent.m",
+              "    [self addGestureRecognizer:five];\n",
+              "    [self addGestureRecognizer:five];\n    [self sp_camera_zoom_sync];\n")
+          pinch = "- (void)sp_camera_zoom_sync {\n    NSNumber *enabled = [NSUserDefaults.standardUserDefaults objectForKey:@\"sp_camera_pinch_zoom_enabled\"];\n    if (enabled && !enabled.boolValue) {\n        if (_cameraZoom) {\n            _cameraZoom.delegate = nil;\n            [self removeGestureRecognizer:_cameraZoom];\n            _cameraZoom = nil;\n        }\n        _cameraZoomScale = 0;\n        return;\n    }\n    if (_cameraZoom) return;\n    _cameraZoom = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(sp_camera_zoom:)];\n    _cameraZoom.delegate = self;\n    _cameraZoom.allowedTouchTypes = @[@(UITouchTypeDirect)];\n    _cameraZoom.cancelsTouchesInView = YES;\n    [self addGestureRecognizer:_cameraZoom];\n}\n\n// Do not consume a walking finger, HUD drag, or a button press to zoom the camera.\n- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {\n    if (gesture != _cameraZoom) return YES;\n    return atomic_load(&sp_game_presented) && touch.view == self &&\n           CGRectContainsPoint(sp_game_rect(), [touch locationInView:self]);\n}\n- (void)sp_camera_zoom:(UIPinchGestureRecognizer *)gesture {\n    if (gesture.state == UIGestureRecognizerStateBegan) { _cameraZoomScale = gesture.scale; return; }\n    if (gesture.state != UIGestureRecognizerStateChanged || gesture.numberOfTouches != 2) return;\n    CGFloat scale = gesture.scale;\n    if (!isfinite(scale) || scale <= 0 || _cameraZoomScale <= 0) return;\n    CGFloat delta = log(scale / _cameraZoomScale);\n    if (fabs(delta) < .085) return;\n    _cameraZoomScale = scale;\n    // Feed the same Mac scroll-wheel event as a real mouse (no resolution/render changes).\n    SPEvent *e = sp_event(SPScrollWheel);\n    e->deltaY = MAX(-4, MIN(4, round(delta / .085)));\n    e->scrollingDeltaY = e->deltaY;\n    sp_post(e);\n}\n\n"
+          replace_once("shims/appkit/spevent.m",
+              "- (void)sp_thumb_preferences:(NSNotification *)notification {\n",
+              pinch + "- (void)sp_thumb_preferences:(NSNotification *)notification {\n"
+              "    if (NSThread.isMainThread) [self sp_camera_zoom_sync];\n"
+              "    else dispatch_async(dispatch_get_main_queue(), ^{ [self sp_camera_zoom_sync]; });\n")
           # The Space button is visible by default so a second finger can jump while running.
           replace_once("shims/appkit/spkeys.m",
               "BOOL enabled = [defaults boolForKey:_enabledKey];  // optional buttons start hidden",
@@ -222,6 +239,10 @@ jobs:
           end = s.index("        } footer:", start)
           autorun_controls = "            Toggle(\"Autorun above joystick\", isOn: Binding(\n                get: { UserDefaults.standard.object(forKey: \"sp_joystick_autorun_enabled\") as? Bool ?? true },\n                set: { UserDefaults.standard.set($0, forKey: \"sp_joystick_autorun_enabled\"); settings.reload() }))\n            Slider(value: Binding(\n                get: { (UserDefaults.standard.object(forKey: \"sp_joystick_autorun_size\") as? NSNumber)?.doubleValue ?? 34 },\n                set: { UserDefaults.standard.set($0, forKey: \"sp_joystick_autorun_size\") }), in: 26...52, step: 2)\n                .accessibilityLabel(\"Autorun Button Size\")\n            Text(\"Drag the stick up to ↑ and release, or tap ↑ to toggle the game's Num Lock autorun. To move it, move the joystick.\")\n                .font(.footnote).foregroundStyle(.secondary)\n"
           s = s[:end] + autorun_controls + s[end:]
+          zoom_controls = "                          Toggle(\"Pinch to zoom\", isOn: Binding(\n                              get: { UserDefaults.standard.object(forKey: \"sp_camera_pinch_zoom_enabled\") as? Bool ?? true },\n                              set: { UserDefaults.standard.set($0, forKey: \"sp_camera_pinch_zoom_enabled\") }))\n                          Text(\"Turn this off to compare camera movement without pinch gestures.\")\n                              .font(.footnote).foregroundStyle(.secondary)\n"
+          ctrl_section = '            Section("Enhanced On-screen Controls") {\n'
+          assert s.count(ctrl_section) == 1
+          s = s.replace(ctrl_section, ctrl_section + zoom_controls)
           p.write_text(s)
           PY
           # Reject regressions in hit testing and the compact HUD.
@@ -243,7 +264,7 @@ jobs:
           # Verify the release's pairing, helper, network wait and Apple authentication files are untouched.
           git diff --exit-code HEAD -- apps/client/spvpn.m apps/client/sppair.m apps/client/spjit.m apps/client/spguestlaunch.m apps/client/spapple.m apps/client/spapple/src/lib.rs apps/client/helper apps/client/spvpnscreen.swift apps/companion-rs/src/account.rs
           grep -q 'sp_net_wait(pump, region)' apps/client/launcher.m
-          echo "Official v1.7.0 release fixes retained; Enhanced touch controls and monitor ported"
+          echo "Official v1.11.0 release fixes retained; Enhanced touch controls and monitor ported"
       - name: Verify official loader and select Xcode
         shell: bash
         run: |
@@ -271,9 +292,11 @@ jobs:
           mkdir -p dist
           cp "$RUNNER_TEMP/slashplayed-device-kit.zip" dist/
           python3 - <<'PY'
-          import json, plistlib, subprocess, zipfile
+          import hashlib, json, plistlib, zipfile
           from pathlib import Path
-          original = subprocess.check_output(["git", "show", "34bfb8613b0e0fd0add97ea06b874a558d24907d:shims/appkit/spevent-touch.m"], text=True)
+          baseline = Path("shims/appkit/spevent-touch.m").read_bytes()
+          assert hashlib.sha256(baseline).hexdigest() == "483719058aa3132d915b2c9a141f2e849429fbba230411c3fecbd6c4c15989da"
+          original = baseline.decode()
           patched = Path("shims/appkit/spevent.m").read_text()
           sections = [
               ("static void sp_mouse_moved_to", "// Ignores a down"),
@@ -284,19 +307,27 @@ jobs:
                   start = s.index(begin, s.index("@implementation SPInputView")) if begin.startswith("- ") else s.index(begin)
                   return s[start:s.index(end, start)]
               assert extract(original) == extract(patched), begin
-          assert "UIPinchGestureRecognizer" not in patched
+          sync = patched[patched.index("- (void)sp_camera_zoom_sync {"):patched.index("// Do not consume a walking finger")]
+          off = sync[:sync.index("    if (_cameraZoom) return;")]
+          assert "[self removeGestureRecognizer:_cameraZoom];" in off and "_cameraZoom = nil" in off
+          assert "addGestureRecognizer" not in off and "addGestureRecognizer:_cameraZoom" in sync
+          assert patched.count("[self sp_camera_zoom_sync]") == 3
+          assert "UIGestureRecognizerDelegate" in patched
+          assert 'Toggle("Pinch to zoom"' in Path("apps/client/spsettings.swift").read_text()
+          assert "sp_camera_pinch_zoom_enabled" in patched
+          assert 'WoW Account' in Path("apps/client/spsettings.swift").read_text()
           assert "sp_pointer_offset" not in patched
           assert "sp_touch_key(0x53, YES);" in Path("shims/appkit/spjoystick.m").read_text()
           assert "UIDevice.currentDevice.batteryLevel" in Path("shims/appkit/spnexionsmonitor.m").read_text()
           with zipfile.ZipFile("dist/slashplayed-device-kit.zip") as z:
               assert z.testzip() is None
-              assert json.loads(z.read("kit.json"))["version"] == "1.7.0"
+              assert json.loads(z.read("kit.json"))["version"] == "1.11.0"
               for platform in ("ios", "xros"):
                   app = platform + "/Slashplayed.app/"
                   main = plistlib.loads(z.read(app+"Info.plist"))
                   helper = plistlib.loads(z.read(app+"PlugIns/SPJitHelper.appex/Info.plist"))
-                  assert main["CFBundleShortVersionString"] == "1.7.0"
-                  assert main["CFBundleVersion"] == "121205"
+                  assert main["CFBundleShortVersionString"] == "1.11.0"
+                  assert main["CFBundleVersion"] == "121206"
                   assert main["CFBundleIdentifier"] == helper["CFBundleIdentifier"] == "@BUNDLE_ID@"
                   for extension in ("lua", "toc", "tga"):
                       assert app+"addons/SPTouchBars/SPTouchBars."+extension in z.namelist()
@@ -307,7 +338,7 @@ jobs:
       - name: Upload the verified camera test kit
         uses: actions/upload-artifact@v4
         with:
-          name: slashplayed-enhanced-camera-test-device-kit
+          name: slashplayed-enhanced-alpha5-device-kit
           path: dist/
           retention-days: 14
           if-no-files-found: error
