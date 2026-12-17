@@ -3,7 +3,6 @@
 #if !TARGET_OS_VISION
 
 static NSString *const SPNexionsMonitorPositionKey = @"sp_nexions_monitor_position";
-static NSString *const SPNexionsMonitorOnStartKey = @"sp_nexions_monitor_on_start";
 
 static NSString *sp_nexions_thermal(void) {
     switch (NSProcessInfo.processInfo.thermalState) {
@@ -35,6 +34,8 @@ static UIColor *sp_nexions_thermal_color(void) {
 @implementation SPNexionsMonitor {
     UILabel *_stats;
     UILabel *_thermal;
+    UILabel *_battery;
+    BOOL _restoreBatteryMonitoring;
     NSTimer *_timer;
     CGRect _safe;
     CGPoint _anchor;
@@ -66,6 +67,8 @@ static UIColor *sp_nexions_thermal_color(void) {
     _thermal = [self labelWithSize:11];
     _stats.textAlignment = NSTextAlignmentCenter;
     _thermal.textAlignment = NSTextAlignmentCenter;
+    _battery = [self labelWithSize:11];
+    _battery.textAlignment = NSTextAlignmentCenter;
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragMonitor:)];
     pan.minimumNumberOfTouches = 1;
     pan.maximumNumberOfTouches = 1;
@@ -88,15 +91,16 @@ static UIColor *sp_nexions_thermal_color(void) {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
     _stats.frame = CGRectMake(4, 0, 56, self.bounds.size.height);
-    _thermal.frame = CGRectMake(62, 0, MAX(0, w - 66), self.bounds.size.height);
+    _thermal.frame = CGRectMake(61, 0, MAX(0, w - 103), self.bounds.size.height);
+    _battery.frame = CGRectMake(w - 43, 0, 40, self.bounds.size.height);
 }
 
 - (void)layoutInRect:(CGRect)rect {
     if (CGRectIsNull(rect) || CGRectIsEmpty(rect)) return;
     _safe = CGRectInset(rect, 8, 8);
-    CGFloat w = MIN(120, CGRectGetWidth(_safe));
+    CGFloat w = MIN(163, CGRectGetWidth(_safe));
     CGFloat h = 23;
-    if (w < 100 || CGRectGetHeight(_safe) < h) return;
+    if (w < 144 || CGRectGetHeight(_safe) < h) return;
     self.frame = CGRectMake(CGRectGetMinX(_safe) + _anchor.x * (CGRectGetWidth(_safe) - w),
                             CGRectGetMinY(_safe) + _anchor.y * (CGRectGetHeight(_safe) - h), w, h);
 }
@@ -129,6 +133,8 @@ static UIColor *sp_nexions_thermal_color(void) {
 - (void)showMonitor {
     if (_shown) return;
     _shown = YES;
+    _restoreBatteryMonitoring = !UIDevice.currentDevice.batteryMonitoringEnabled;
+    if (_restoreBatteryMonitoring) UIDevice.currentDevice.batteryMonitoringEnabled = YES;
     _previousFrames = atomic_load_explicit(&sp_nexions_frames, memory_order_relaxed);
     _previousTime = NSProcessInfo.processInfo.systemUptime;
     atomic_store_explicit(&sp_nexions_count_frames, true, memory_order_relaxed);
@@ -146,6 +152,8 @@ static UIColor *sp_nexions_thermal_color(void) {
 - (void)hideMonitor {
     if (!_shown) return;
     _shown = NO;
+    if (_restoreBatteryMonitoring) UIDevice.currentDevice.batteryMonitoringEnabled = NO;
+    _restoreBatteryMonitoring = NO;
     self.hidden = YES;
     [_timer invalidate];
     _timer = nil;
@@ -162,10 +170,13 @@ static UIColor *sp_nexions_thermal_color(void) {
     _stats.text = fps;
     _thermal.text = sp_nexions_thermal();
     _thermal.textColor = sp_nexions_thermal_color();
+    float level = UIDevice.currentDevice.batteryLevel;
+    _battery.text = (level >= 0 && level <= 1) ? [NSString stringWithFormat:@"%.0f%%", level * 100.0] : @"—";
 }
 
 - (void)dealloc {
     [_timer invalidate];
+    if (_restoreBatteryMonitoring) UIDevice.currentDevice.batteryMonitoringEnabled = NO;
     if (_shown) atomic_store_explicit(&sp_nexions_count_frames, false, memory_order_relaxed);
 }
 @end
